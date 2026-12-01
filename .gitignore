@@ -1,0 +1,12 @@
+# dataset (download with scripts/download_data.py)
+data/
+# python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+# outputs
+runs/
+checkpoints/
+*.pt
+*.pth
