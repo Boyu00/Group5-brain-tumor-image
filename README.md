@@ -14,7 +14,7 @@ Dataset: [Brain Tumor Image DataSet: Semantic Segmentation](https://www.kaggle.c
 
 - All images are 640×640 (stretched by Roboflow).
 - Annotations are stored in COCO segmentation format, but **every polygon is an axis-aligned rectangle** (bounding box), not a pixel-level tumor outline.
-- Two categories, `0` and `1`; both mark tumor regions (class `0` boxes are larger on average).
+- 尚未確定 0, 1 是否皆為病灶，但 Data Card 引用寫的是「Tumor (Class 1) and Non-Tumor (Class 0)」。照這個定義和 Hugging Face 的欄位結構，**Viewer 的 `2 1` 是腫瘤，`1 0` 是非腫瘤**。
 - Almost every image contains exactly one annotated region.
 
 ![samples](figures/samples.png)
