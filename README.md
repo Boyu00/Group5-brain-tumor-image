@@ -126,20 +126,43 @@ Torchvision `0.26.0+cpu`. It loaded the ImageNet weights and returned a finite
 GIoU loss of `0.28571438789367676`. The Colab versions were confirmed from the
 published package lists. The check itself was run locally.
 
-### Experiment training checks
+### Run or resume training
 
-The shared experiment code in `src/common.py` trains a `RunConfig` with
-`train_run(run, device=...)`. It checks the original Figshare files, trains on
-the fixed train split, and writes validation history plus `best.pt` and `last.pt`.
-Groups B and C also keep the first stage endpoint in `stage1_last.pt`.
+Open [the experiment notebook](notebooks/experiments_colab.ipynb) and set
+`REPO_ROOT` to the cloned repository. The default configuration exercises A, B,
+and C with generated data. For Figshare training, set `SYNTHETIC = False` and
+configure the dataset location and experiment ID. Use a persistent output
+directory, such as mounted Drive, to keep checkpoints across Colab sessions.
 
-Run the model, data, and training tests with `python -m unittest discover -s tests -v`.
-These tests use synthetic inputs and run without Figshare downloads or pretrained weights.
+For a command-line run, save the notebook's `CONFIG` dictionary as a JSON file
+and use the script for the chosen group:
+
+```bash
+python -u scripts/train_b.py --config experiment.json --seed 42 --synthetic
+python -u scripts/train_b.py --config experiment.json --seed 42 --synthetic --resume
+```
+
+The second command is for an interrupted run with a committed checkpoint. In
+the notebook, select the interrupted group and seed and add that pair to
+`RESUME_RUNS`, for example `{("B", 42)}`. Keep the original experiment ID,
+parameters, device and environment. A completed run or a run with an incompatible
+configuration is rejected. To restart from scratch, select a new experiment ID.
+
+Each run has a `config.json`, `train.log` and `history.csv` in
+`outputs/<experiment_id>/<group>/seed_<n>/` by default. `last.pt` contains the
+latest committed epoch or stage endpoint, so any work performed after that point
+is replayed on resume. The final classification checkpoint at step M marks the
+run complete. `best.pt` contains the validation-best classification weights
+and B/C also save `stage1_last.pt`.
+
+Run the synthetic model, data, and training checks with
+`python -m unittest discover -s tests -v`.
 
 ## Repository layout
 
 ```
-scripts/   data download and exploration scripts
+notebooks/ Colab experiment notebook
+scripts/   data download, exploration and training scripts
 figures/   generated visualizations
 data/      dataset (not tracked; created by download_data.py)
 ```

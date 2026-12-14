@@ -14,8 +14,10 @@
 
 ## 3. 啟動、日誌與續跑
 
-- [ ] 3.1 建立 `scripts/train_a.py`、`scripts/train_b.py`、`scripts/train_c.py` 及 `notebooks/experiments_colab.ipynb` 的參數設定與訓練入口；用微型合成資料啟動三組 scripts，檢查 resolved JSON、各 run 的日誌與 checkpoints。用故意錯誤的配置確認 stdout／stderr 即時顯示、script 非零退出且 Notebook 指出 run 與日誌。
-- [ ] 3.2 保存完整 epoch 或階段結尾的恢復狀態，加入暫存後替換、best 重建或校正與重複 run 檢查；模擬中斷，核對恢復的 optimizer、階段、資料順序、步數及 best／history 與提交進度一致，沒有提前或重複的驗證紀錄；測試相同設定才接續、完成或設定不符時不覆寫，並確認正好在第一階段結尾接續時使用正常換頭與重設規則。
+驗證環境為本機 Windows CPU，尚未驗證 Colab GPU 或正式 Figshare 訓練。
+
+- [x] 3.1 建立 `scripts/train_a.py`、`scripts/train_b.py`、`scripts/train_c.py` 及 `notebooks/experiments_colab.ipynb` 的參數設定與訓練入口；用微型合成資料啟動三組 scripts，檢查 resolved JSON、各 run 的日誌與 checkpoints。用故意錯誤的配置確認 stdout／stderr 即時顯示、script 非零退出且 Notebook 指出 run 與日誌。
+- [x] 3.2 保存完整 epoch 或階段結尾的恢復狀態，加入暫存後替換、best 重建或校正與重複 run 檢查；模擬中斷，核對恢復的 optimizer、階段、資料順序、步數及 best／history 與提交進度一致，沒有提前或重複的驗證紀錄；測試相同設定才接續、完成或設定不符時不覆寫，並確認正好在第一階段結尾接續時使用正常換頭與重設規則。
 
 ## 4. Notebook 測試與集中分析
 
