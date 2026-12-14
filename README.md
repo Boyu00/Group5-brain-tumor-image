@@ -171,6 +171,28 @@ with blank scores. Synthetic analysis is marked as a smoke test throughout.
 Run the synthetic model, data, and training checks with
 `python -m unittest discover -s tests -v`.
 
+To run the synthetic Notebook integration check on its own, use:
+
+```bash
+python -m unittest discover -s tests -p test_experiment_integration.py -v
+```
+
+The check runs A/B/C on CPU, interrupts B after its first saved epoch, verifies
+that a change to the learning rate is rejected, and resumes the original run.
+It compares the checkpoints with an uninterrupted B run and recomputes scores
+from the exported test predictions. To retain the synthetic outputs, set
+`MRI_KEEP_INTEGRATION_OUTPUTS=1` before running the command. Each retained run
+gets its own directory under `outputs/phase5-synthetic-validation/`.
+
+### Figshare Colab acceptance
+
+For the manual Figshare acceptance run (task 5.2), upload
+[`notebooks/figshare_colab_5_2.ipynb`](notebooks/figshare_colab_5_2.ipynb) to
+Colab, select a GPU runtime, and follow the numbered cells. The notebook records
+the data preflight, validation decision, and locked configuration in Google Drive.
+It can resume from saved progress after a disconnect. Follow cells 1–3 in the new
+runtime, then continue at the training cell if the formal configuration is locked.
+
 ## Repository layout
 
 ```
