@@ -27,6 +27,7 @@ from torchvision.models import ResNet18_Weights, resnet18
 from torchvision.ops import generalized_box_iou_loss
 
 from .augment import get_eval_transform, get_train_transform
+from .leakage import SPLIT_SEED, make_split
 from .data import CLASS_NAMES, DATA_DIR, DEFAULT_FOLDS, ROOT, FigshareTumorDataset, is_small_lesion, preflight_figshare
 
 GROUPS = ("A", "B", "C")
@@ -93,8 +94,8 @@ class RunConfig:
     seed: int
 
     def __post_init__(self):
-        if self.group not in GROUPS:
-            raise ValueError(f"unknown group {self.group!r}; expected A, B, or C")
+        if self.group not in (*GROUPS, "D"):
+            raise ValueError(f"unknown group {self.group!r}; expected A, B, C or D")
         if type(self.seed) is not int or self.seed not in self.experiment.seeds:
             raise ValueError(f"seed {self.seed!r} is not one of the experiment seeds {self.experiment.seeds}")
 
@@ -105,7 +106,7 @@ class RunConfig:
     @property
     def stages(self) -> tuple[StagePlan, ...]:
         final = StagePlan("final", "classification", self.experiment.m_steps)
-        if self.group == "A":
+        if self.group in ("A", "D"):
             return (final,)
         first = StagePlan("stage1", FIRST_STAGE_OBJECTIVES[self.group], self.experiment.n_steps)
         return first, final
@@ -117,6 +118,8 @@ class RunConfig:
     def resolved_json(self) -> str:
         """Serialize the run identity and effective parameters for config.json."""
         params = asdict(self.experiment)
+        if self.group == "D":
+            params.update(split="development_patient_leakage_v1", split_seed=SPLIT_SEED)
         params.update(
             data_root=str(self.experiment.data_root),
             output_root=str(self.experiment.output_root),
@@ -489,6 +492,8 @@ def _read_resume(run, resolved):
 
 def train_run(run: RunConfig, *, device=None, synthetic: bool = False, resume: bool = False) -> Path:
     """Train one run and record its effective configuration and live output."""
+    if synthetic and run.group == "D":
+        raise ValueError("Group D requires Figshare patient metadata")
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
     device = torch.device(device)
@@ -548,13 +553,26 @@ def _training_data(run, synthetic):
         return _SyntheticMRI("train"), _SyntheticMRI("val")
     data_root = run.experiment.data_root
     checked = preflight_figshare(data_root)
+    if run.group == "D":
+        split = make_split(checked.metadata)
+        print(f"D: {split.replacements} replacements, {split.overlap}/{split.patients} shared patients, "
+              f"{len(split.evaluation)} evaluation slices, split {split.fingerprint}")
+        train = FigshareTumorDataset("train", get_train_transform(IMAGE_SIZE), data_dir=data_root,
+                                     preflight=checked, development_ids=split.train)
+        val = FigshareTumorDataset("val", get_eval_transform(IMAGE_SIZE), data_dir=data_root,
+                                   preflight=checked, development_ids=split.evaluation)
+        train.split_fingerprint = split.fingerprint
+        return train, val
     train = FigshareTumorDataset("train", get_train_transform(IMAGE_SIZE), data_dir=data_root, preflight=checked)
     val = FigshareTumorDataset("val", get_eval_transform(IMAGE_SIZE), data_dir=data_root, preflight=checked)
     return train, val
 
 
 def _data_order(run, train):
-    return dict(version=_DATA_ORDER_VERSION, seed=run.seed, samples=len(train))
+    order = dict(version=_DATA_ORDER_VERSION, seed=run.seed, samples=len(train))
+    if run.group == "D":
+        order["split_fingerprint"] = train.split_fingerprint
+    return order
 
 
 def _train(run, device, resolved, datasets, checkpoint):
@@ -748,7 +766,8 @@ def _committed_test_run(run, synthetic, evaluation):
     saved = json.loads(config_path.read_text(encoding="utf-8"))
     if not isinstance(saved, dict):
         raise ValueError("Run config.json must be a JSON object.")
-    evaluation.run_configs[(run.group, run.seed)] = saved
+    if evaluation is not None:
+        evaluation.run_configs[(run.group, run.seed)] = saved
     expected = json.loads(run.resolved_json())
     expected.update(synthetic=synthetic, encoder_weights=None if synthetic else ResNet18_Weights.DEFAULT.name)
     mismatched = [field for field, value in expected.items() if field not in saved or saved[field] != value]
@@ -766,10 +785,11 @@ def _committed_test_run(run, synthetic, evaluation):
         isinstance(row, dict) and all(field in row for field in _HISTORY_FIELDS) for row in history
     ) or any(history[-1][field] != last.get(field) for field in _HISTORY_FIELDS):
         raise ValueError("Committed last.pt has invalid training history.")
-    evaluation.history.extend(
-        dict(group=run.group, seed=run.seed, **{field: row[field] for field in _HISTORY_FIELDS})
-        for row in history
-    )
+    if evaluation is not None:
+        evaluation.history.extend(
+            dict(group=run.group, seed=run.seed, **{field: row[field] for field in _HISTORY_FIELDS})
+            for row in history
+        )
     if last.get("stage") != "final" or _test_checkpoint_steps(last, run, "last") != run.experiment.m_steps:
         raise ValueError(f"Run is incomplete (last committed step {last.get('total_step')} of {run.total_steps}).")
     return last

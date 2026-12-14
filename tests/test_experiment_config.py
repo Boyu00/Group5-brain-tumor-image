@@ -63,6 +63,6 @@ class ExperimentConfigTest(unittest.TestCase):
             ExperimentConfig("pilot", lr=float("nan"))
         config = ExperimentConfig("pilot")
         with self.assertRaisesRegex(ValueError, "unknown group"):
-            config.resolve_run("D", 42)
+            config.resolve_run("E", 42)
         with self.assertRaisesRegex(ValueError, "not one of the experiment seeds"):
             config.resolve_run("A", 7)

@@ -2,41 +2,12 @@
 
 CE6146 Introduction to Deep Learning (NCU CSIE), Final Project – Group 5.
 
-Dataset: [Brain Tumor Image DataSet: Semantic Segmentation](https://www.kaggle.com/datasets/pkdarabi/brain-tumor-image-dataset-semantic-segmentation) (Roboflow export, CC BY 4.0).
+## Original Figshare MRI dataset
 
-## Dataset at a glance
-
-| split | images | annotations |
-|---|---|---|
-| train | 1502 | 1502 |
-| valid | 429 | 429 |
-| test | 215 | 215 |
-
-- All images are 640×640 (stretched by Roboflow).
-- Annotations are stored in COCO segmentation format, but **every polygon is an axis-aligned rectangle** (bounding box), not a pixel-level tumor outline.
-- Two categories, `0` and `1`; both mark tumor regions (class `0` boxes are larger on average).
-- Almost every image contains exactly one annotated region.
-
-![samples](figures/samples.png)
-
-## Original source: Cheng et al. figshare dataset
-
-The Kaggle images are a re-export of the [figshare brain tumor dataset](https://doi.org/10.6084/m9.figshare.1512427) by Jun Cheng (CC BY 4.0):
-3064 T1-weighted contrast-enhanced slices from 233 patients, 512×512 (15 slices are 256×256), stored as MATLAB v7.3 `.mat` files with
-`image`, `label` (1 = meningioma, 2 = glioma, 3 = pituitary tumor), `PID`, `tumorBorder` and a manually delineated `tumorMask`.
-
-The number at the start of each Kaggle file name is the figshare index (`2256_jpg.rf....jpg` ↔ `2256.mat`).
-On 60 random pairs the resized figshare image matches the Kaggle image with pixel correlation ≥ 0.95 (median 0.98).
-Mapping the Kaggle classes to the figshare labels:
-
-| Kaggle class | glioma | pituitary | meningioma |
-|---|---|---|---|
-| `0` | 1089 | 1 | 9 |
-| `1` | 1 | 839 | 207 |
-
-The Kaggle boxes contain the whole figshare tumor mask (median 100% of mask pixels) but are looser, about 1.8× the area of the mask's tight bounding box.
-
-When reading the `.mat` files with `h5py`, use the arrays as stored (no transpose) to match the Kaggle orientation.
+Use only [Jun Cheng's Figshare dataset](https://doi.org/10.6084/m9.figshare.1512427) (CC BY 4.0).
+The 3,064 contrast-enhanced T1 MRI slices from 233 patients include 3,049 images at
+512 x 512 and 15 at 256 x 256. Read the MATLAB v7.3 arrays with h5py without
+transposing. Each file contains image, PID, label, tumorBorder and tumorMask.
 
 ## Task: 3-class tumor-type classification on the figshare data
 
@@ -80,8 +51,6 @@ sample = train_ds[0]
 pip install -r requirements.txt
 python scripts/download_figshare.py      # original figshare data (~840 MB, uses curl)
 python scripts/preview_augmentation.py   # split stats, augmentation check, figures/augmentation_preview.png
-python scripts/download_data.py          # (optional) Kaggle version; needs a Kaggle API token
-python scripts/explore_data.py           # (optional) Kaggle version statistics
 ```
 
 ### Colab experiment environment
@@ -193,11 +162,46 @@ the data preflight, validation decision, and locked configuration in Google Driv
 It can resume from saved progress after a disconnect. Follow cells 1–3 in the new
 runtime, then continue at the training cell if the formal configuration is locked.
 
+## Simulated patient leakage (D)
+
+An audit of the [Kaggle re-export](https://www.kaggle.com/datasets/pkdarabi/brain-tumor-image-dataset-semantic-segmentation)
+matched 2,146 slice IDs to original Figshare patient records. Of the patients in
+each evaluation split, 149/149 validation patients and 107/111 test patients
+also appeared in training. These are patient counts, not duplicate images.
+Group D simulates this high overlap using Figshare alone. It does not reproduce
+the exact Kaggle split or require Kaggle files.
+
+This separate development experiment uses only original Figshare folds 1-4.
+Use the same config and seed as A. Keep the main A/B/C analysis unchanged.
+For each validation patient, move floor(n/2) randomly selected slices into D
+training, replacing the same number of original training slices of the same
+class in place. Split seed 2026 is independent of the three model seeds.
+The remaining 325 validation slices form the identical evaluation set for
+both models. Of 47 evaluation patients, 46 also supply D training images.
+No slice is reused across training and evaluation. Fold 5 is excluded.
+Both training sets contain 1,793 slices with identical class counts, but A
+includes 139 patients and D includes 185. Patient diversity also changes,
+so the score difference cannot isolate the effect of patient overlap alone.
+
+After training A, run these commands for a single pair (repeat for 43 and 44):
+
+```powershell
+python scripts/train_d.py --config experiment.json --seed 42 --device cuda
+python scripts/evaluate_leakage.py --config experiment.json --seed 42 --device cuda
+```
+
+D accepts --resume with the same config. Omit --seed during comparison to
+evaluate all three pairs. Results go to <experiment>/leakage/seed_<seed>.json.
+Compare last.pt at M updates. Do not subtract the training logs' validation
+scores because A validates on 628 slices and D on 325. This analysis estimates
+the effect of changing training membership on development data, not held-out
+test performance. The sign of the paired difference is not predetermined.
+
 ## Repository layout
 
 ```
 notebooks/ Colab experiment notebook
 scripts/   data download, exploration and training scripts
 figures/   generated visualizations
-data/      dataset (not tracked; created by download_data.py)
+data/      dataset (not tracked; created by download_figshare.py)
 ```

@@ -32,8 +32,7 @@ EXPECTED_SPLIT_COUNTS = {"train": (1793, 139), "val": (628, 47), "test": (643, 4
 def read_mat(idx, data_dir=DATA_DIR):
     """Read one slice. Returns (image int16 HxW, mask uint8 HxW, label 1-3, pid str).
 
-    The arrays are used as h5py returns them (no transpose); in this orientation
-    they match the Kaggle re-export of the same images.
+    The arrays are used as h5py returns them (no transpose).
     """
     with h5py.File(Path(data_dir) / "mat" / f"{idx}.mat", "r") as f:
         cj = f["cjdata"]
@@ -195,7 +194,7 @@ class FigshareTumorDataset(Dataset):
     idx, pid, box_area             for analysis (box_area = original tight-box area fraction)
     """
 
-    def __init__(self, split, transform, folds=None, data_dir=DATA_DIR, *, preflight=None):
+    def __init__(self, split, transform, folds=None, data_dir=DATA_DIR, *, preflight=None, development_ids=None):
         folds = folds or DEFAULT_FOLDS
         if preflight is not None:
             if Path(data_dir).resolve() != preflight.data_dir or folds != DEFAULT_FOLDS:
@@ -203,7 +202,16 @@ class FigshareTumorDataset(Dataset):
             meta = preflight.metadata
         else:
             meta = load_metadata(data_dir)
-        self.meta = meta[meta["fold"].isin(folds[split])].reset_index(drop=True)
+        if development_ids is None:
+            self.meta = meta[meta["fold"].isin(folds[split])].reset_index(drop=True)
+        else:
+            if preflight is None or split not in ("train", "val"):
+                raise ValueError("Development subsets require validated train/val data")
+            allowed = DEFAULT_FOLDS["val"] + (DEFAULT_FOLDS["train"] if split == "train" else ())
+            pool = meta[meta.fold.isin(allowed)].set_index("idx", drop=False)
+            if not development_ids or len(set(development_ids)) != len(development_ids) or not set(development_ids) <= set(pool.index):
+                raise ValueError("Invalid or duplicate development slice IDs")
+            self.meta = pool.loc[list(development_ids)].reset_index(drop=True)
         self.transform = transform
         self.data_dir = data_dir
 

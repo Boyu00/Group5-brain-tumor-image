@@ -1,4 +1,4 @@
-# dataset (download with scripts/download_data.py)
+# dataset (download with scripts/download_figshare.py)
 data/
 # python
 __pycache__/
