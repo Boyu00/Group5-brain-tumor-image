@@ -739,9 +739,10 @@ def _test_checkpoint_steps(state, run, kind):
     return step
 
 
-def _committed_test_run(run, synthetic, evaluation):
-    config_path = run.run_dir / "config.json"
-    if not run.run_dir.is_dir():
+def _committed_test_run(run, synthetic, evaluation, *, run_dir=None):
+    run_dir = run.run_dir if run_dir is None else run_dir
+    config_path = run_dir / "config.json"
+    if not run_dir.is_dir():
         raise FileNotFoundError("Run directory is missing.")
     if not config_path.is_file():
         raise FileNotFoundError("Run config.json is missing.")
@@ -755,7 +756,7 @@ def _committed_test_run(run, synthetic, evaluation):
     if mismatched:
         raise ValueError(f"Run config differs from the selected configuration ({', '.join(sorted(mismatched))}).")
 
-    last_path = run.run_dir / "last.pt"
+    last_path = run_dir / "last.pt"
     if not last_path.is_file():
         raise FileNotFoundError("Committed last.pt is missing.")
     last = _load_test_checkpoint(last_path)
@@ -775,10 +776,10 @@ def _committed_test_run(run, synthetic, evaluation):
     return last
 
 
-def _test_weights(run, kind, last):
+def _test_weights(run, kind, last, *, run_dir=None):
     if kind == "last":
         return last
-    path = run.run_dir / "best.pt"
+    path = (run.run_dir if run_dir is None else run_dir) / "best.pt"
     if not path.is_file():
         raise FileNotFoundError("Validation-best best.pt is missing.")
     best = _load_test_checkpoint(path)
@@ -792,6 +793,10 @@ def _test_weights(run, kind, last):
                    or not torch.equal(actual_model[key], value) for key, value in expected_model.items())):
         raise ValueError("best.pt differs from the validation-best weights committed in last.pt.")
     return best
+
+
+def patient_code(pid):
+    return sha256(f"mri-experiment-patient:{pid}".encode("utf-8")).hexdigest()
 
 
 @torch.inference_mode()
@@ -809,9 +814,8 @@ def _predict_test(state, batches, device, q1, identity):
             batch["idx"].tolist(), batch["pid"], batch["box_area"].tolist(), batch["label"].tolist(),
             probabilities.argmax(dim=1).tolist(), probabilities.tolist(), strict=True,
         ):
-            patient_code = sha256(f"mri-experiment-patient:{pid}".encode("utf-8")).hexdigest()
             predictions.append(dict(
-                **identity, slice_id=idx, patient_code=patient_code, label=label, prediction=pred,
+                **identity, slice_id=idx, patient_code=patient_code(pid), label=label, prediction=pred,
                 prob_0=prob[0], prob_1=prob[1], prob_2=prob[2], box_area=box_area,
                 subgroup="small" if is_small_lesion(box_area, q1) else "non_small",
             ))

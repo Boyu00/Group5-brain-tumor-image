@@ -193,6 +193,38 @@ the data preflight, validation decision, and locked configuration in Google Driv
 It can resume from saved progress after a disconnect. Follow cells 1–3 in the new
 runtime, then continue at the training cell if the formal configuration is locked.
 
+### Explainability report
+
+After exporting the fixed-test analysis, open
+[`notebooks/explainability_colab.ipynb`](notebooks/explainability_colab.ipynb).
+Set `REPO_ROOT` to the current analysis checkout and `EXPERIMENT_DIR` to the
+existing experiment's folder, for example the folder in Drive containing
+`analysis/`, `A/`, `B/`, and `C/`. In WSL, use this repository's uv environment.
+In Colab, use the compatible runtime described above and mount Drive for saved runs.
+
+- `MODE = "tables"` runs on CPU with the four exported CSVs. It produces learning
+  curves, PR and ROC, confusion, calibration, risk–coverage, patient-equal macro-F1,
+  error transitions, and paired patient-bootstrap intervals.
+- `MODE = "full"` additionally reads the original Figshare files and validated
+  best checkpoints. Supply `DATA_ROOT` if the dataset is in a different location
+  from training. Formal runs use the original `locked-config.json`. Full mode
+  computes train-derived area quartiles, Grad-CAM alignment with masks, deletion
+  and insertion, classifier-head randomization, cross-seed stability, and a fixed
+  case gallery. Use a GPU in Colab when evaluating all nine trained models. Reduce
+  `BATCH_SIZE` if inference or the perturbation batches exceed available memory.
+
+The report goes to `analysis/explainability/tables/` or
+`analysis/explainability/full/` inside that experiment. Both include `report.md`,
+PNG and PDF figures, CSVs, and an input provenance manifest. Full mode also saves
+the native CAM grids alongside their slice IDs. The report can be regenerated
+from Python without opening a notebook:
+
+```python
+from src.explainability import generate_explainability
+
+generate_explainability("outputs/figshare-final-01", mode="tables")
+```
+
 ## Repository layout
 
 ```
