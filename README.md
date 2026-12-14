@@ -155,6 +155,19 @@ is replayed on resume. The final classification checkpoint at step M marks the
 run complete. `best.pt` contains the validation-best classification weights
 and B/C also save `stage1_last.pt`.
 
+### Evaluate and export
+
+In the experiment notebook, run the configuration, **Fixed test split**, and
+**Export the analysis package** cells for an existing experiment. The analysis
+checks all nine configured runs and evaluates completed runs on the fixed test
+split. For Figshare, set `TRAINING_CONFIG_LOCKED = True` after choosing the final
+configuration using validation results. Keep the configuration used for training.
+
+The experiment's `analysis/` directory contains the report, per-run results,
+paired seed summaries, committed training history, and predictions suitable for
+recomputing the scores. Missing runs and empty subgroups retain their status
+with blank scores. Synthetic analysis is marked as a smoke test throughout.
+
 Run the synthetic model, data, and training checks with
 `python -m unittest discover -s tests -v`.
 

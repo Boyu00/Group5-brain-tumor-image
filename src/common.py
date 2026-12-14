@@ -1,9 +1,10 @@
-"""Shared configuration, models, and training for the MRI experiments."""
+"""Shared configuration, training, and evaluation for the MRI experiments."""
 
 import csv
 import json
 import math
 import os
+import pickle
 import random
 import re
 import sys
@@ -13,6 +14,7 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 from itertools import islice
 from pathlib import Path
+from statistics import mean, stdev
 from tempfile import NamedTemporaryFile
 
 import numpy as np
@@ -25,7 +27,7 @@ from torchvision.models import ResNet18_Weights, resnet18
 from torchvision.ops import generalized_box_iou_loss
 
 from .augment import get_eval_transform, get_train_transform
-from .data import CLASS_NAMES, DATA_DIR, ROOT, FigshareTumorDataset, preflight_figshare
+from .data import CLASS_NAMES, DATA_DIR, DEFAULT_FOLDS, ROOT, FigshareTumorDataset, is_small_lesion, preflight_figshare
 
 GROUPS = ("A", "B", "C")
 FIRST_STAGE_OBJECTIVES = {"B": "localization", "C": "classification"}
@@ -337,17 +339,28 @@ class _SyntheticMRI(Dataset):
     def __getitem__(self, index):
         return self.get_sample(index, transform_seed=0)
 
+    def _metadata(self, index):
+        offset = {"train": 0, "val": 4, "test": 7}[self.split]
+        width = (32, 46, 72)[index] if self.split == "test" else 40 + index * 8
+        label = (0, 2, 2)[index] if self.split == "test" else index % 3
+        patient = min(index, 1) if self.split == "test" else index
+        return dict(idx=offset + index, label=label, pid=f"synthetic-{self.split}-{patient}",
+                    box_area=width * 48 / IMAGE_SIZE**2), width
+
+    def metadata(self):
+        return [self._metadata(index)[0] for index in range(len(self))]
+
     def get_sample(self, index, *, transform_seed):
-        sample_id = index + (0 if self.split == "train" else 4)
-        generator = torch.Generator().manual_seed(_derived_seed(sample_id, transform_seed))
+        metadata, width = self._metadata(index)
+        generator = torch.Generator().manual_seed(_derived_seed(metadata["idx"], transform_seed))
         image = torch.rand(3, IMAGE_SIZE, IMAGE_SIZE, generator=generator) * 0.2
         left = 48 + (index % 3) * 48
-        top, width, height = 80, 40 + index * 8, 48
+        top, height = 80, 48
         mask = torch.zeros(IMAGE_SIZE, IMAGE_SIZE, dtype=torch.uint8)
         mask[top:top + height, left:left + width] = 1
-        image[index % 3, mask.bool()] += 0.8
+        image[metadata["label"], mask.bool()] += 0.8
         bbox = torch.tensor([left, top, left + width, top + height], dtype=torch.float32) / IMAGE_SIZE
-        return dict(image=image, label=index % 3, mask=mask, bbox=bbox, idx=sample_id)
+        return dict(image=image, mask=mask, bbox=bbox, **metadata)
 
 
 class _Tee:
@@ -668,3 +681,407 @@ def _train_stage(run, stage, train, val_batches, model, optimizer, device, offse
             _publish_progress(run, state, new_best=new_best)
         print(f"{run.group} seed {run.seed} {stage.name} epoch {epoch}: step {step}/{stage.steps}, "
               f"train loss {row['train_loss']:.6g}, validation loss {metrics.loss:.6g}")
+
+
+_TEST_CHECKPOINTS = ("best", "last")
+_TEST_SUBGROUPS = ("overall", "small", "non_small")
+
+
+@dataclass
+class TestEvaluation:
+    experiment: ExperimentConfig
+    synthetic: bool
+    device: str
+    small_box_q1: float
+    split_counts: dict
+    empty_raw_masks: int
+    run_configs: dict
+    results: list[dict]
+    predictions: list[dict]
+    history: list[dict]
+
+
+def _test_data(config, synthetic):
+    if synthetic:
+        splits = {split: _SyntheticMRI(split) for split in DEFAULT_FOLDS}
+        metadata = {split: dataset.metadata() for split, dataset in splits.items()}
+        split_counts = {
+            split: (len(rows), len({row["pid"] for row in rows}))
+            for split, rows in metadata.items()
+        }
+        q1 = float(np.quantile([row["box_area"] for row in metadata["train"]], 0.25))
+        return splits["test"], q1, split_counts, 0
+
+    checked = preflight_figshare(config.data_root)
+    test = FigshareTumorDataset("test", get_eval_transform(IMAGE_SIZE), data_dir=config.data_root, preflight=checked)
+    return test, checked.small_box_q1, checked.split_counts, checked.empty_raw_masks
+
+
+def _load_test_checkpoint(path):
+    try:
+        state = torch.load(path, map_location="cpu", weights_only=True)
+    except (OSError, RuntimeError, EOFError, ValueError, pickle.UnpicklingError) as error:
+        raise ValueError(f"Cannot read {path.name}: {error}") from error
+    if not isinstance(state, dict):
+        raise ValueError(f"Invalid {path.name}: expected a checkpoint dictionary.")
+    return state
+
+
+def _test_checkpoint_steps(state, run, kind):
+    step = state.get("stage_step")
+    score = state.get("val_macro_f1")
+    offset = run.total_steps - run.experiment.m_steps
+    if (state.get("stage") != "final" or state.get("objective") != "classification"
+            or type(step) is not int or not 0 < step <= run.experiment.m_steps
+            or type(score) not in (int, float) or not 0 <= score <= 1
+            or state.get("total_step") != step + offset):
+        raise ValueError(f"{kind}.pt does not identify a valid final classification step.")
+    return step
+
+
+def _committed_test_run(run, synthetic, evaluation):
+    config_path = run.run_dir / "config.json"
+    if not run.run_dir.is_dir():
+        raise FileNotFoundError("Run directory is missing.")
+    if not config_path.is_file():
+        raise FileNotFoundError("Run config.json is missing.")
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    if not isinstance(saved, dict):
+        raise ValueError("Run config.json must be a JSON object.")
+    evaluation.run_configs[(run.group, run.seed)] = saved
+    expected = json.loads(run.resolved_json())
+    expected.update(synthetic=synthetic, encoder_weights=None if synthetic else ResNet18_Weights.DEFAULT.name)
+    mismatched = [field for field, value in expected.items() if field not in saved or saved[field] != value]
+    if mismatched:
+        raise ValueError(f"Run config differs from the selected configuration ({', '.join(sorted(mismatched))}).")
+
+    last_path = run.run_dir / "last.pt"
+    if not last_path.is_file():
+        raise FileNotFoundError("Committed last.pt is missing.")
+    last = _load_test_checkpoint(last_path)
+    if last.get("config") != saved:
+        raise ValueError("Committed last.pt does not match config.json.")
+    history = last.get("history")
+    if not isinstance(history, list) or not history or not all(
+        isinstance(row, dict) and all(field in row for field in _HISTORY_FIELDS) for row in history
+    ) or any(history[-1][field] != last.get(field) for field in _HISTORY_FIELDS):
+        raise ValueError("Committed last.pt has invalid training history.")
+    evaluation.history.extend(
+        dict(group=run.group, seed=run.seed, **{field: row[field] for field in _HISTORY_FIELDS})
+        for row in history
+    )
+    if last.get("stage") != "final" or _test_checkpoint_steps(last, run, "last") != run.experiment.m_steps:
+        raise ValueError(f"Run is incomplete (last committed step {last.get('total_step')} of {run.total_steps}).")
+    return last
+
+
+def _test_weights(run, kind, last):
+    if kind == "last":
+        return last
+    path = run.run_dir / "best.pt"
+    if not path.is_file():
+        raise FileNotFoundError("Validation-best best.pt is missing.")
+    best = _load_test_checkpoint(path)
+    _test_checkpoint_steps(best, run, kind)
+    committed = last.get("best")
+    actual_model, expected_model = best.get("model"), committed.get("model") if isinstance(committed, dict) else None
+    if (not isinstance(actual_model, dict) or not isinstance(expected_model, dict)
+            or any(best.get(field) != committed.get(field) for field in _HISTORY_FIELDS)
+            or actual_model.keys() != expected_model.keys()
+            or any(not torch.is_tensor(actual_model[key]) or not torch.is_tensor(value)
+                   or not torch.equal(actual_model[key], value) for key, value in expected_model.items())):
+        raise ValueError("best.pt differs from the validation-best weights committed in last.pt.")
+    return best
+
+
+@torch.inference_mode()
+def _predict_test(state, batches, device, q1, identity):
+    with torch.random.fork_rng(devices=[]):
+        model = ExperimentModel(make_encoder(weights=None), "classification")
+    model.load_state_dict(state["model"])
+    model = model.to(device).eval()
+    predictions = []
+    for batch in batches:
+        probabilities = model(batch["image"].to(device)).softmax(dim=1).cpu()
+        if not torch.isfinite(probabilities).all():
+            raise ValueError("Checkpoint produced non-finite class probabilities.")
+        for idx, pid, box_area, label, pred, prob in zip(
+            batch["idx"].tolist(), batch["pid"], batch["box_area"].tolist(), batch["label"].tolist(),
+            probabilities.argmax(dim=1).tolist(), probabilities.tolist(), strict=True,
+        ):
+            patient_code = sha256(f"mri-experiment-patient:{pid}".encode("utf-8")).hexdigest()
+            predictions.append(dict(
+                **identity, slice_id=idx, patient_code=patient_code, label=label, prediction=pred,
+                prob_0=prob[0], prob_1=prob[1], prob_2=prob[2], box_area=box_area,
+                subgroup="small" if is_small_lesion(box_area, q1) else "non_small",
+            ))
+    return predictions
+
+
+def _test_scores(predictions, identity, *, state=None, reason=None):
+    rows = []
+    for subgroup in _TEST_SUBGROUPS:
+        row = dict(
+            **identity, subgroup=subgroup,
+            stage_step=None if state is None else state["stage_step"],
+            total_step=None if state is None else state["total_step"],
+            val_macro_f1=None if state is None else state["val_macro_f1"],
+            macro_f1=None, class_0_slices=None, class_1_slices=None, class_2_slices=None,
+            slices=None, patients=None, status="unavailable", reason=reason,
+        )
+        if predictions is not None:
+            selected = [p for p in predictions if subgroup == "overall" or p["subgroup"] == subgroup]
+            labels = torch.tensor([p["label"] for p in selected], dtype=torch.long)
+            predicted = torch.tensor([p["prediction"] for p in selected], dtype=torch.long)
+            counts = torch.bincount(labels, minlength=len(CLASS_NAMES)).tolist()
+            row.update(
+                class_0_slices=counts[0], class_1_slices=counts[1], class_2_slices=counts[2],
+                slices=len(selected), patients=len({p["patient_code"] for p in selected}),
+                macro_f1=macro_f1(labels, predicted) if selected else None,
+                status="ok" if selected else "empty_subgroup",
+                reason=None if selected else "No evaluable test slices in subgroup.",
+            )
+        rows.append(row)
+    return rows
+
+
+def evaluate_experiment(config: ExperimentConfig, *, device=None, synthetic: bool = False) -> TestEvaluation:
+    """Evaluate both checkpoints from every configured run on one fixed test split."""
+    device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    dataset, q1, split_counts, empty_raw_masks = _test_data(config, synthetic)
+    generator = torch.Generator().manual_seed(0)
+    batches = DataLoader(dataset, batch_size=config.batch_size, generator=generator)
+    evaluation = TestEvaluation(config, synthetic, str(device), q1, split_counts, empty_raw_masks, {}, [], [], [])
+    for run in config.runs():
+        last, run_issue = None, None
+        try:
+            last = _committed_test_run(run, synthetic, evaluation)
+        except (OSError, ValueError) as error:
+            run_issue = str(error)
+        for kind in _TEST_CHECKPOINTS:
+            identity = dict(group=run.group, seed=run.seed, checkpoint=kind)
+            state, predictions, reason = None, None, run_issue
+            if reason is None:
+                try:
+                    state = _test_weights(run, kind, last)
+                    predictions = _predict_test(state, batches, device, q1, identity)
+                except (OSError, ValueError, KeyError, RuntimeError, TypeError) as error:
+                    reason = str(error)
+            if predictions is not None:
+                evaluation.predictions.extend(predictions)
+            evaluation.results.extend(_test_scores(predictions, identity, state=state, reason=reason))
+    return evaluation
+
+
+_PAIR_GROUPS = {"B-A": ("B", "A"), "B-C": ("B", "C")}
+_RESULT_FIELDS = (
+    "group", "seed", "checkpoint", "subgroup", "stage_step", "total_step", "val_macro_f1",
+    "macro_f1", "class_0_slices", "class_1_slices", "class_2_slices", "slices", "patients", "status", "reason",
+)
+_SUMMARY_FIELDS = (
+    "level", "comparison", "checkpoint", "subgroup", "seed", "macro_f1", "mean", "sample_sd",
+    "available_seeds", "expected_seeds", "status", "reason",
+)
+_PREDICTION_FIELDS = (
+    "group", "seed", "checkpoint", "slice_id", "patient_code", "label", "prediction",
+    "prob_0", "prob_1", "prob_2", "box_area", "subgroup",
+)
+
+
+def _analysis_summary(evaluation):
+    indexed = {(row["checkpoint"], row["subgroup"], row["group"], row["seed"]): row for row in evaluation.results}
+    seeds = evaluation.experiment.seeds
+    rows = []
+    for checkpoint in _TEST_CHECKPOINTS:
+        for subgroup in _TEST_SUBGROUPS:
+            for comparison in (*GROUPS, *_PAIR_GROUPS):
+                groups = _PAIR_GROUPS.get(comparison, (comparison,))
+                values, issues = [], []
+                for seed in seeds:
+                    members = [indexed[checkpoint, subgroup, group, seed] for group in groups]
+                    reasons = [f"{row['group']}: {row['reason']}" for row in members if row["macro_f1"] is None]
+                    value = None
+                    if not reasons:
+                        value = members[0]["macro_f1"]
+                        if len(members) == 2:
+                            value -= members[1]["macro_f1"]
+                        values.append(value)
+                    else:
+                        issues.append(f"seed {seed}: " + " / ".join(reasons))
+                    rows.append(dict(
+                        level="seed", comparison=comparison, checkpoint=checkpoint, subgroup=subgroup,
+                        seed=seed, macro_f1=value, status="ok" if not reasons else "unavailable",
+                        reason=" / ".join(reasons) or None,
+                    ))
+                complete = len(values) == len(seeds)
+                rows.append(dict(
+                    level="three_seed", comparison=comparison, checkpoint=checkpoint, subgroup=subgroup,
+                    mean=mean(values) if complete else None, sample_sd=stdev(values) if complete else None,
+                    available_seeds=len(values), expected_seeds=len(seeds),
+                    status="ok" if complete else "incomplete", reason=" / ".join(issues) or None,
+                ))
+    return rows
+
+
+_ANALYSIS_GUIDE = """# MRI experiment analysis guide
+
+Read [report.md](report.md) for experiment settings, data counts, checkpoint provenance, and limitations.
+Then read [summary.csv](summary.csv) for group scores and B-A / B-C comparisons by checkpoint, subgroup,
+and seed. Only rows with three usable seeds include an overall mean and sample standard deviation.
+
+- [results.csv](results.csv) records unrounded test macro-F1, class and patient counts, and status for every
+  configured group, seed, checkpoint, and subgroup. Check status and reason when a metric is blank.
+- [history.csv](history.csv) contains committed epoch or stage endpoints, with a loss type and applicable
+  validation metric for each row. Compare GIoU within the localization objective and cross-entropy within
+  classification. Their numerical scales differ.
+- [predictions.csv](predictions.csv) contains one row per test slice and checkpoint. Count unique
+  patient_code values within a subgroup to recover patient counts. The overall group uses all slices.
+  Recompute per-class F1 from label and prediction, then average classes 0, 1, and 2 with equal weight.
+  An undefined class F1 in a non-empty group contributes zero. An empty subgroup has a blank score.
+
+Use validation-best weights for the primary result and final classification weights as a supplement.
+Within a fixed checkpoint kind and subgroup, subtract A or C from B using the same seed. Read
+sample counts alongside any subgroup difference. Treat the three-seed results as descriptive evidence.
+"""
+
+
+def _report_cell(value):
+    if value is None:
+        return "—"
+    return str(value).replace("|", "&#124;").replace("\r", " ").replace("\n", " ")
+
+
+def _report_table(columns, rows):
+    return "\n".join([
+        "| " + " | ".join(columns) + " |",
+        "| " + " | ".join("---" for _ in columns) + " |",
+        *("| " + " | ".join(map(_report_cell, row)) + " |" for row in rows),
+    ])
+
+
+def _analysis_report(evaluation, summary):
+    mode = "Synthetic smoke test (non-formal results)" if evaluation.synthetic else "Figshare fixed test split"
+    dataset = "Generated splits with disjoint patient codes." if evaluation.synthetic else (
+        "Patient folds from cvind.mat: train 1–3, validation 4, test 5."
+    )
+    splits = _report_table(("Split", "Slices", "Patients"), (
+        (split, *counts) for split, counts in evaluation.split_counts.items()
+    ))
+    index = {
+        (row["group"], row["seed"], row["checkpoint"], row["subgroup"]): row for row in evaluation.results
+    }
+    checkpoint_rows = []
+    for run in evaluation.experiment.runs():
+        for kind in _TEST_CHECKPOINTS:
+            key = (run.group, run.seed, kind)
+            overall = index[(*key, "overall")]
+            subgroup_text = []
+            for subgroup in _TEST_SUBGROUPS:
+                row = index[(*key, subgroup)]
+                if row["macro_f1"] is not None:
+                    subgroup_text.append(f"{row['macro_f1']:.6f} (n={row['slices']})")
+                elif row["slices"] == 0:
+                    subgroup_text.append("— (n=0)")
+                else:
+                    subgroup_text.append("—")
+            checkpoint_rows.append((
+                run.group, run.seed, kind, overall["stage_step"], overall["total_step"], overall["val_macro_f1"],
+                *subgroup_text, overall["reason"] or overall["status"],
+            ))
+    results = _report_table(
+        ("Group", "Seed", "Weights", "Final step", "Total step", "Val macro-F1",
+         "Overall F1", "Small F1", "Non-small F1", "Status or reason"),
+        checkpoint_rows,
+    )
+    primary = _report_table(
+        ("Comparison", "Subgroup", "Usable seeds", "Mean macro-F1 or difference", "Sample SD", "Status"),
+        ((row["comparison"], row["subgroup"], f"{row['available_seeds']}/{row['expected_seeds']}",
+          row["mean"], row["sample_sd"], row["status"])
+         for row in summary if row["level"] == "three_seed" and row["checkpoint"] == "best"),
+    )
+    config = json.dumps(asdict(evaluation.experiment), default=str, indent=2)
+    actual = "\n\n".join(
+        f"### {group}, seed {seed}\n\n```json\n{json.dumps(saved, indent=2, sort_keys=True)}\n```"
+        for (group, seed), saved in evaluation.run_configs.items()
+    ) or "No run configurations were available."
+    return f"""# Localization pretraining ablation
+
+**{mode}**
+
+Does localization before classification improve three-class test macro-F1, and does the
+improvement differ by lesion size? A uses M classification updates. B uses N localization
+updates and M classification updates. C uses N classification updates, replaces its head,
+then uses M classification updates. B−A compares the complete workflows with different update
+counts. B−C compares the first-stage objectives at the same update budget.
+
+## Data and metric
+
+{dataset}
+
+{splits}
+
+Raw empty masks: {evaluation.empty_raw_masks}. Train Q1 of original tight-box area fractions:
+`{evaluation.small_box_q1!r}`. Small means strictly below Q1. Equal values are non-small.
+Classes 0, 1, and 2 receive equal weight in macro-F1. The corresponding labels are meningioma,
+glioma, and pituitary. Undefined per-class F1 contributes zero within a non-empty subgroup.
+An empty subgroup has no macro-F1. Evaluation device: `{evaluation.device}`.
+
+## Test results
+
+`best.pt` is selected by overall validation macro-F1 and used for the primary comparisons.
+`last.pt` is the final classification endpoint and used as a supplement. Each is reused
+across the three subgroup views. The table shows test macro-F1 rounded for display and slice
+counts in parentheses. Full precision and patient counts are in results.csv.
+
+{results}
+
+### Primary comparison (best.pt)
+
+{primary}
+
+See summary.csv for every single-seed result, the missing-seed reasons, and the supplementary
+last.pt comparisons. Compute B−A and B−C within each seed, then take the mean and sample
+standard deviation (ddof=1) only when all three seeds provide usable scores.
+
+Compare B−A for small and non-small lesions alongside their slice and patient counts.
+The paired results describe these runs. The unequal A/B update budgets prevent attributing
+the entire difference to localization. GIoU and classification cross-entropy measure different objectives.
+
+## Selected configuration
+
+```json
+{config}
+```
+
+## Resolved training configurations from disk
+
+{actual}
+"""
+
+
+def export_analysis(evaluation: TestEvaluation) -> Path:
+    """Write a self-contained, auditable analysis package for the evaluated experiment."""
+    config = evaluation.experiment
+    directory = config.output_root / config.experiment_id / "analysis"
+    summary = _analysis_summary(evaluation)
+    mode = "synthetic" if evaluation.synthetic else "figshare"
+    with _run_lock(directory):
+        directory.mkdir(exist_ok=True)
+        for name, fields, rows in (
+            ("results.csv", _RESULT_FIELDS, evaluation.results),
+            ("summary.csv", _SUMMARY_FIELDS, summary),
+            ("history.csv", ("group", "seed", *_HISTORY_FIELDS), evaluation.history),
+            ("predictions.csv", _PREDICTION_FIELDS, evaluation.predictions),
+        ):
+            with _atomic_output(directory / name, "w", encoding="utf-8", newline="") as file:
+                writer = csv.DictWriter(file, fieldnames=("data_mode", *fields))
+                writer.writeheader()
+                writer.writerows(dict(data_mode=mode, **row) for row in rows)
+        guide = (
+            _ANALYSIS_GUIDE.replace("\n\n", "\n\n**Synthetic smoke test (non-formal results).**\n\n", 1)
+            if evaluation.synthetic else _ANALYSIS_GUIDE
+        )
+        for name, document in (("README.md", guide), ("report.md", _analysis_report(evaluation, summary))):
+            with _atomic_output(directory / name, "w", encoding="utf-8") as file:
+                file.write(document)
+    return directory

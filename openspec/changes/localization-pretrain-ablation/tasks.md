@@ -21,8 +21,10 @@
 
 ## 4. Notebook 測試與集中分析
 
-- [ ] 4.1 在同一 Notebook 由 `src/common.py` 推論固定 test split，對 best／last 產生逐張預測、群組計數與 macro-F1；用含缺類及空子群的合成結果核對子群不另選權重、三類固定平均、面積門檻來自 train、空子群為缺失。
-- [ ] 4.2 產生 `analysis/README.md`、`report.md`、`results.csv`、`summary.csv`、`history.csv`、`predictions.csv`；用已知配對差值核對 B−A／B−C 的平均與樣本標準差，驗證缺失 seed 的原因仍可讀且不產生正式三 seed 摘要，從逐張預測重算結果並核對報告，確認未將空缺當成 0、未混比 GIoU 與分類 loss。
+本次在 Windows CPU 驗證；合成結果不作正式研究結論。
+
+- [x] 4.1 在同一 Notebook 由 `src/common.py` 推論固定 test split，對 best／last 產生逐張預測、群組計數與 macro-F1；用含缺類及空子群的合成結果核對子群不另選權重、三類固定平均、面積門檻來自 train、空子群為缺失。
+- [x] 4.2 產生 `analysis/README.md`、`report.md`、`results.csv`、`summary.csv`、`history.csv`、`predictions.csv`；用已知配對差值核對 B−A／B−C 的平均與樣本標準差，驗證缺失 seed 的原因仍可讀且不產生正式三 seed 摘要，從逐張預測重算結果並核對報告，確認未將空缺當成 0、未混比 GIoU 與分類 loss。
 
 ## 5. 整合驗證
 
