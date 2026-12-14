@@ -126,6 +126,16 @@ Torchvision `0.26.0+cpu`. It loaded the ImageNet weights and returned a finite
 GIoU loss of `0.28571438789367676`. The Colab versions were confirmed from the
 published package lists. The check itself was run locally.
 
+### Experiment training checks
+
+The shared experiment code in `src/common.py` trains a `RunConfig` with
+`train_run(run, device=...)`. It checks the original Figshare files, trains on
+the fixed train split, and writes validation history plus `best.pt` and `last.pt`.
+Groups B and C also keep the first stage endpoint in `stage1_last.pt`.
+
+Run the model, data, and training tests with `python -m unittest discover -s tests -v`.
+These tests use synthetic inputs and run without Figshare downloads or pretrained weights.
+
 ## Repository layout
 
 ```

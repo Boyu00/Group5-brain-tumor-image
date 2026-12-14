@@ -5,8 +5,10 @@ from unittest.mock import patch
 
 import h5py
 import numpy as np
+import torch
 
 from src.augment import get_eval_transform, get_train_transform
+from src.common import ExperimentConfig, _training_batches
 from src.data import FigshareTumorDataset, is_small_lesion, load_metadata, preflight_figshare
 
 
@@ -65,6 +67,50 @@ class FigsharePreflightTest(unittest.TestCase):
         self.write_slice(6, 4, 4, "001")
         with self.assertRaisesRegex(ValueError, "both train and test: 001"):
             preflight_figshare(self.data_dir)
+
+    def test_tight_box_of_a_single_augmented_pixel_uses_exclusive_edges(self):
+        def rectangular_transform(**kwargs):
+            mask = np.zeros((4, 8), dtype=np.uint8)
+            mask[-1, -1] = 1
+            return {"image": kwargs["image"], "mask": mask}
+
+        checked = preflight_figshare(self.data_dir)
+        eval_dataset = FigshareTumorDataset(
+            "train", get_eval_transform(size=4), data_dir=self.data_dir, preflight=checked,
+        )
+        self.assertEqual(eval_dataset[0]["bbox"].tolist(), [0.0, 0.0, 0.25, 0.25])
+        dataset = FigshareTumorDataset("train", rectangular_transform, data_dir=self.data_dir, preflight=checked)
+        self.assertEqual(dataset[0]["bbox"].tolist(), [7 / 8, 3 / 4, 1.0, 1.0])
+
+    def test_corresponding_stages_pair_batch_order_and_augmentation(self):
+        checked = preflight_figshare(self.data_dir)
+        config = ExperimentConfig("fixture", batch_size=2, data_root=self.data_dir)
+
+        def batches(group, stage_index, epoch):
+            run = config.resolve_run(group, 42)
+            dataset = FigshareTumorDataset(
+                "train", get_train_transform(), data_dir=self.data_dir, preflight=checked,
+            )
+            return list(_training_batches(dataset, run, run.stages[stage_index], epoch))
+
+        for epoch in (1, 2):
+            first_b, first_c = batches("B", 0, epoch), batches("C", 0, epoch)
+            final_a = batches("A", 0, epoch)
+            final_b, final_c = batches("B", 1, epoch), batches("C", 1, epoch)
+            for left, right in ((first_b, first_c), (final_a, final_b), (final_a, final_c)):
+                self.assertEqual(len(left), 2)
+                for lhs, rhs in zip(left, right, strict=True):
+                    for key in ("idx", "image", "mask", "bbox"):
+                        torch.testing.assert_close(lhs[key], rhs[key], rtol=0, atol=0)
+
+        def images_by_slice(batches):
+            return {i.item(): image for batch in batches for i, image in zip(batch["idx"], batch["image"])}
+
+        first = images_by_slice(batches("B", 0, 1))
+        final = images_by_slice(batches("B", 1, 1))
+        next_epoch = images_by_slice(batches("B", 0, 2))
+        self.assertTrue(any(not torch.equal(first[i], final[i]) for i in first))
+        self.assertTrue(any(not torch.equal(first[i], next_epoch[i]) for i in first))
 
     def test_reports_raw_empty_mask_with_valid_old_cache(self):
         load_metadata(self.data_dir)

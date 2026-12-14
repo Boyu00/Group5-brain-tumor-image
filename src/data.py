@@ -211,24 +211,29 @@ class FigshareTumorDataset(Dataset):
         return len(self.meta)
 
     def __getitem__(self, i):
+        return self.get_sample(i)
+
+    def get_sample(self, i, *, transform_seed=None):
         row = self.meta.iloc[i]
         image, mask, _, _ = read_mat(int(row.idx), self.data_dir)
         image = np.repeat(to_uint8(image)[..., None], 3, axis=2)  # grayscale -> 3 identical channels
 
         h, w = mask.shape
         box = [row.box_x1 * w, row.box_y1 * h, row.box_x2 * w, row.box_y2 * h]
+        if transform_seed is not None:
+            self.transform.set_random_seed(transform_seed)
         out = self.transform(image=image, mask=mask, bboxes=[box], bbox_labels=[int(row.label)])
 
         mask_t = out["mask"]
         mask_np = mask_t.numpy() if torch.is_tensor(mask_t) else np.asarray(mask_t)
-        size = mask_np.shape[0]
+        height, width = mask_np.shape
         bbox = mask_to_bbox(mask_np)
         if bbox is None:  # should not happen with the bbox-safe transforms; fall back to the whole image
-            bbox = [0, 0, size, size]
+            bbox = [0, 0, width, height]
         return {
             "image": out["image"],
             "mask": torch.as_tensor(mask_np, dtype=torch.uint8),
-            "bbox": torch.tensor(bbox, dtype=torch.float32) / size,
+            "bbox": torch.tensor(bbox, dtype=torch.float32) / torch.tensor([width, height, width, height]),
             "label": int(row.label),
             "idx": int(row.idx),
             "pid": row.pid,

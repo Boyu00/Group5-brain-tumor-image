@@ -8,9 +8,9 @@
 
 ## 2. 共同模型、訓練與選模
 
-- [ ] 2.1 實作共用 ResNet-18 encoder、分類頭、B 單框推論與 GIoU loss；以測試驗證極端頭輸出仍是合法有限的正規化 `xyxy`、相同框的 loss 接近零、單像素 mask 尺寸正確、空增強 mask 不可誤作全圖標註，且三組不重做影像正規化。
-- [ ] 2.2 實作全層微調、分類 loss、對應階段亂數配對與 B／C 交接；以共享 seed 的小型 fixture 核對初始 encoder 及 BN 保存值、最終分類頭初值、對應階段的樣本順序及增強、第一階段第 N 步 encoder 被保留而舊頭與 optimizer 狀態被替換。
-- [ ] 2.3 共用整輪驗證、macro-F1、mean IoU、`history.csv` 與 checkpoint 選擇；用不同分布的多批預測與同分序列測試全套 macro-F1、同分保留最早，確認 B／C 只由 N 步交接，以及 N／M 非整輪時也在指定終點保存、驗證並不提前停止。
+- [x] 2.1 實作共用 ResNet-18 encoder、分類頭、B 單框推論與 GIoU loss；以測試驗證極端頭輸出仍是合法有限的正規化 `xyxy`、相同框的 loss 接近零、單像素 mask 尺寸正確、空增強 mask 不可誤作全圖標註，且三組不重做影像正規化。
+- [x] 2.2 實作全層微調、分類 loss、對應階段亂數配對與 B／C 交接；以共享 seed 的小型 fixture 核對初始 encoder 及 BN 保存值、最終分類頭初值、對應階段的樣本順序及增強、第一階段第 N 步 encoder 被保留而舊頭與 optimizer 狀態被替換。
+- [x] 2.3 共用整輪驗證、macro-F1、mean IoU、`history.csv` 與 checkpoint 選擇；用不同分布的多批預測與同分序列測試全套 macro-F1、同分保留最早，確認 B／C 只由 N 步交接，以及 N／M 非整輪時也在指定終點保存、驗證並不提前停止。
 
 ## 3. 啟動、日誌與續跑
 
