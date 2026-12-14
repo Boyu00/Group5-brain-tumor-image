@@ -181,6 +181,19 @@ class ExperimentValidationTest(unittest.TestCase):
         self.assertEqual(model.bn.num_batches_tracked.item(), 0)
         self.assertTrue(model.training)
 
+    def test_macro_f1_counts_absent_validation_class_as_zero(self):
+        class FixedLogits(nn.Identity):
+            objective = "classification"
+
+        labels = torch.tensor([0, 0, 1])
+        logits = F.one_hot(labels, num_classes=3).float()
+        batches = [{"image": inputs, "label": targets} for inputs, targets in zip(logits.split(2), labels.split(2))]
+
+        metrics = _validate_epoch(FixedLogits(), batches, torch.device("cpu"), "final validation step 3")
+
+        # Classes 0 and 1 each score 1, and absent class 2 still counts with F1 of 0.
+        self.assertAlmostEqual(metrics.macro_f1, 2 / 3)
+
     def test_mean_iou_weights_an_incomplete_batch_by_its_slice_count(self):
         class FixedBoxes(nn.Identity):
             objective = "localization"

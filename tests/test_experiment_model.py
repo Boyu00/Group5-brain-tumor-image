@@ -69,3 +69,25 @@ class ExperimentModelTest(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, r"stage1 step 5.*invalid normalized target.*\[48\]"):
             _localization_batch(nn.Identity(), batch, torch.zeros(1), "stage1 step 5")
+
+    def test_invalid_predicted_box_is_rejected_before_giou(self):
+        valid = [0.0, 0.0, 1.0, 1.0]
+        batch = {
+            "idx": torch.tensor([47, 48]),
+            "mask": torch.ones(2, 4, 4),
+            "bbox": torch.tensor([valid, valid]),
+        }
+        invalid_boxes = {
+            "reversed": [0.75, 0.0, 0.5, 1.0],
+            "out_of_bounds": [0.0, 0.0, 1.25, 1.0],
+            "nan": [0.0, 0.0, float("nan"), 1.0],
+            "infinite": [0.0, 0.0, float("inf"), 1.0],
+            "zero_area": [0.5, 0.0, 0.5, 1.0],
+        }
+        with patch("src.common.generalized_box_iou_loss") as giou_loss:
+            for case, invalid in invalid_boxes.items():
+                with self.subTest(case=case):
+                    predictions = torch.tensor([valid, invalid])
+                    with self.assertRaisesRegex(ValueError, r"stage1 step 5.*invalid normalized predicted.*\[48\]$"):
+                        _localization_batch(nn.Identity(), batch, predictions, "stage1 step 5")
+            giou_loss.assert_not_called()
