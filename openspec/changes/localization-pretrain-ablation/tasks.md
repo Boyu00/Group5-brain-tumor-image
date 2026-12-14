@@ -2,9 +2,9 @@
 
 ## 1. 環境、資料契約與實驗配置
 
-- [ ] 1.1 核對 Colab 可用的 PyTorch／Torchvision 版本，補足 ResNet-18 和 GIoU 需要的依賴並記錄安裝方式；驗證相容環境可載入模型、以合法框計算有限的 GIoU loss。
-- [ ] 1.2 沿用 `src/data.py`、`src/augment.py`，建立原始 mask、切分與檔案的訓前預檢以及 train Q1 門檻計算；用合成或 mock 資料驗證病患跨集合、原始空 mask、錯誤數量與缺檔會在更新前報錯，確認舊 metadata 快取不能掩蓋原始空 mask，並測試門檻相等歸非小病灶。
-- [ ] 1.3 在 `src/common.py` 定義共享配置、run 路徑和階段計畫，支援驗證預跑的候選值及三個可設定 seed；用合成配置驗證 A 只有 M、B／C 有 N+M，三個 seed 展開九條流程，且輸出身份與有效參數可從 JSON 核對。
+- [x] 1.1 核對 Colab 可用的 PyTorch／Torchvision 版本，補足 ResNet-18 和 GIoU 需要的依賴並記錄安裝方式；驗證相容環境可載入模型、以合法框計算有限的 GIoU loss。
+- [x] 1.2 沿用 `src/data.py`、`src/augment.py`，建立原始 mask、切分與檔案的訓前預檢以及 train Q1 門檻計算；用合成或 mock 資料驗證病患跨集合、原始空 mask、錯誤數量與缺檔會在更新前報錯，確認舊 metadata 快取不能掩蓋原始空 mask，並測試門檻相等歸非小病灶。
+- [x] 1.3 在 `src/common.py` 定義共享配置、run 路徑和階段計畫，支援驗證預跑的候選值及三個可設定 seed；用合成配置驗證 A 只有 M、B／C 有 N+M，三個 seed 展開九條流程，且輸出身份與有效參數可從 JSON 核對。
 
 ## 2. 共同模型、訓練與選模
 

@@ -84,6 +84,48 @@ python scripts/download_data.py          # (optional) Kaggle version; needs a Ka
 python scripts/explore_data.py           # (optional) Kaggle version statistics
 ```
 
+### Colab experiment environment
+
+In **Runtime → Change runtime type**, select runtime version **2026.10**
+(Python 3.13, PyTorch 2.11.0) and a CPU or GPU. The experiment uses PyTorch
+2.11.0 with Torchvision 0.26.0. See [Colab runtime versions](https://research.google.com/colaboratory/runtime-version-faq.html)
+and its package lists for [CPU](https://raw.githubusercontent.com/googlecolab/backend-info/aaf59a1929a8b637ef5d41272647c8bee3f8fe7c/pip-freeze.txt)
+and [GPU](https://raw.githubusercontent.com/googlecolab/backend-info/aaf59a1929a8b637ef5d41272647c8bee3f8fe7c/pip-freeze.gpu.txt).
+
+The pinned Colab runtime includes the packages needed for Figshare loading and augmentation.
+For local use, install from `requirements.txt` in a virtual environment. To select a
+CPU-only or CUDA build, install the matched pair first using the
+[official PyTorch installation matrix](https://pytorch.org/get-started/previous-versions/#v2110),
+then install `requirements.txt` with no `--upgrade` flag to keep those builds.
+
+Run this check in the notebook to verify the selected device, the ImageNet weights,
+and the GIoU operation. The first call downloads the model weights from PyTorch.
+
+```python
+import torch
+import torchvision
+from torchvision.models import ResNet18_Weights, resnet18
+from torchvision.ops import generalized_box_iou_loss
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print(torch.__version__, torchvision.__version__, device)
+model = resnet18(weights=ResNet18_Weights.DEFAULT).to(device).eval()
+with torch.inference_mode():
+    output = model(torch.zeros((1, 3, 256, 256), device=device))
+assert output.shape == (1, 1000) and torch.isfinite(output).all()
+
+box = torch.tensor([[0.1, 0.2, 0.7, 0.9]], device=device)
+target = torch.tensor([[0.2, 0.2, 0.8, 0.9]], device=device)
+loss = generalized_box_iou_loss(box, target, reduction="mean")
+assert torch.isfinite(loss)
+print("GIoU loss:", loss.item())
+```
+
+The check passed on Windows CPU with Python 3.14.7, PyTorch `2.11.0+cpu`, and
+Torchvision `0.26.0+cpu`. It loaded the ImageNet weights and returned a finite
+GIoU loss of `0.28571438789367676`. The Colab versions were confirmed from the
+published package lists. The check itself was run locally.
+
 ## Repository layout
 
 ```
