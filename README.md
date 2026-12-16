@@ -2,43 +2,25 @@
 
 CE6146 Introduction to Deep Learning (NCU CSIE), Final Project – Group 5.
 
-Dataset: [Brain Tumor Image DataSet: Semantic Segmentation](https://www.kaggle.com/datasets/pkdarabi/brain-tumor-image-dataset-semantic-segmentation) (Roboflow export, CC BY 4.0).
+Repository: https://github.com/Boyu00/Group5-brain-tumor-image
 
-## Dataset at a glance
+Dataset: [figshare brain tumor dataset](https://doi.org/10.6084/m9.figshare.1512427) by Jun Cheng (CC BY 4.0).
 
-| split | images | annotations |
-|---|---|---|
-| train | 1502 | 1502 |
-| valid | 429 | 429 |
-| test | 215 | 215 |
+## Dataset
 
-- All images are 640×640 (stretched by Roboflow).
-- Annotations are stored in COCO segmentation format, but **every polygon is an axis-aligned rectangle** (bounding box), not a pixel-level tumor outline.
-- Two categories, `0` and `1`; both mark tumor regions (class `0` boxes are larger on average).
-- Almost every image contains exactly one annotated region.
+3064 T1-weighted contrast-enhanced MRI slices from 233 patients, 512×512 (15 slices are 256×256), stored as MATLAB v7.3 `.mat` files with:
 
-![samples](figures/samples.png)
+- `image`: the slice (int16)
+- `label`: 1 = meningioma, 2 = glioma, 3 = pituitary tumor
+- `PID`: patient ID
+- `tumorBorder` and `tumorMask`: a manually delineated tumor outline and its pixel-level mask
 
-## Original source: Cheng et al. figshare dataset
+The tight bounding box used in this project is computed from `tumorMask`.
+When reading the `.mat` files with `h5py`, use the arrays as stored (no transpose).
 
-The Kaggle images are a re-export of the [figshare brain tumor dataset](https://doi.org/10.6084/m9.figshare.1512427) by Jun Cheng (CC BY 4.0):
-3064 T1-weighted contrast-enhanced slices from 233 patients, 512×512 (15 slices are 256×256), stored as MATLAB v7.3 `.mat` files with
-`image`, `label` (1 = meningioma, 2 = glioma, 3 = pituitary tumor), `PID`, `tumorBorder` and a manually delineated `tumorMask`.
+![samples](figures/figshare_samples.png)
 
-The number at the start of each Kaggle file name is the figshare index (`2256_jpg.rf....jpg` ↔ `2256.mat`).
-On 60 random pairs the resized figshare image matches the Kaggle image with pixel correlation ≥ 0.95 (median 0.98).
-Mapping the Kaggle classes to the figshare labels:
-
-| Kaggle class | glioma | pituitary | meningioma |
-|---|---|---|---|
-| `0` | 1089 | 1 | 9 |
-| `1` | 1 | 839 | 207 |
-
-The Kaggle boxes contain the whole figshare tumor mask (median 100% of mask pixels) but are looser, about 1.8× the area of the mask's tight bounding box.
-
-When reading the `.mat` files with `h5py`, use the arrays as stored (no transpose) to match the Kaggle orientation.
-
-## Task: 3-class tumor-type classification on the figshare data
+## Task: 3-class tumor-type classification
 
 Labels `0 = meningioma, 1 = glioma, 2 = pituitary`. Splits are **patient-level**, using the author's
 `cvind.mat` 5-fold assignment (no patient is in more than one fold): folds 1–3 train, fold 4 val, fold 5 test.
@@ -79,9 +61,8 @@ sample = train_ds[0]
 ```bash
 pip install -r requirements.txt
 python scripts/download_figshare.py      # original figshare data (~840 MB, uses curl)
+python scripts/plot_samples.py           # figures/figshare_samples.png
 python scripts/preview_augmentation.py   # split stats, augmentation check, figures/augmentation_preview.png
-python scripts/download_data.py          # (optional) Kaggle version; needs a Kaggle API token
-python scripts/explore_data.py           # (optional) Kaggle version statistics
 ```
 
 ## Repository layout
@@ -89,5 +70,5 @@ python scripts/explore_data.py           # (optional) Kaggle version statistics
 ```
 scripts/   data download and exploration scripts
 figures/   generated visualizations
-data/      dataset (not tracked; created by download_data.py)
+data/      dataset (not tracked; created by download_figshare.py)
 ```

@@ -123,20 +123,27 @@ class FigshareTumorDataset(Dataset):
 
         h, w = mask.shape
         box = [row.box_x1 * w, row.box_y1 * h, row.box_x2 * w, row.box_y2 * h]
-        out = self.transform(image=image, mask=mask, bboxes=[box], bbox_labels=[int(row.label)])
+        sample = apply_transform(self.transform, image, mask, box, int(row.label))
+        sample.update(idx=int(row.idx), pid=row.pid, box_area=float(row.box_area))
+        return sample
 
-        mask_t = out["mask"]
-        mask_np = mask_t.numpy() if torch.is_tensor(mask_t) else np.asarray(mask_t)
-        size = mask_np.shape[0]
-        bbox = mask_to_bbox(mask_np)
-        if bbox is None:  # should not happen with the bbox-safe transforms; fall back to the whole image
-            bbox = [0, 0, size, size]
-        return {
-            "image": out["image"],
-            "mask": torch.as_tensor(mask_np, dtype=torch.uint8),
-            "bbox": torch.tensor(bbox, dtype=torch.float32) / size,
-            "label": int(row.label),
-            "idx": int(row.idx),
-            "pid": row.pid,
-            "box_area": float(row.box_area),
-        }
+
+def apply_transform(transform, image, mask, box, label):
+    """Run an albumentations transform on image + mask + box and build the common sample dict.
+
+    Shared by the figshare and Kaggle datasets. The returned box is recomputed from the
+    augmented mask, so it always matches the augmented image.
+    """
+    out = transform(image=image, mask=mask, bboxes=[box], bbox_labels=[label])
+    mask_t = out["mask"]
+    mask_np = mask_t.numpy() if torch.is_tensor(mask_t) else np.asarray(mask_t)
+    size = mask_np.shape[0]
+    bbox = mask_to_bbox(mask_np)
+    if bbox is None:  # should not happen with these transforms; fall back to the whole image
+        bbox = [0, 0, size, size]
+    return {
+        "image": out["image"],
+        "mask": torch.as_tensor(mask_np, dtype=torch.uint8),
+        "bbox": torch.tensor(bbox, dtype=torch.float32) / size,
+        "label": label,
+    }
